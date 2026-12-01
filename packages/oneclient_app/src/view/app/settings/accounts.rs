@@ -590,7 +590,14 @@ impl Component for AccountRow {
                             sign_in.start();
                         }
                     })
-                    .child(Icon::new(IconType::Globe01).size(16.))
+                    .child(
+                        Icon::new(if is_elyby {
+                            IconType::Key01
+                        } else {
+                            IconType::Globe01
+                        })
+                        .size(16.),
+                    )
                     .text(if pending && !is_elyby {
                         t("oneclient.settings.accounts.signing_in")
                     } else {
