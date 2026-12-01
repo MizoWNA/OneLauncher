@@ -24,6 +24,9 @@ pub enum GameError {
     #[error("processor main class not found for {0}")]
     ProcessorMainClass(String),
 
+    #[error("couldn't get authlib-injector, which Ely.by accounts need to play: {0}")]
+    AuthlibInjector(String),
+
     #[error("cluster {0} is already running")]
     AlreadyRunning(i64),
 

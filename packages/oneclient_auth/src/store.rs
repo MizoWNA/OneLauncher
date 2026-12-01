@@ -246,7 +246,7 @@ pub(crate) fn is_transient_auth_error(err: &AuthError) -> bool {
         err,
         AuthError::Minecraft(crate::error::MinecraftAuthError::RequestError { source, .. })
             if source.is_connect() || source.is_timeout()
-    )
+    ) || matches!(err, AuthError::ElyByUnreachable(_))
 }
 
 fn stamp(path: &Path) -> Option<(SystemTime, u64)> {

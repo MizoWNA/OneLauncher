@@ -4,6 +4,7 @@
 
 mod data;
 mod diagnostics;
+mod elyby;
 mod error;
 mod msa;
 mod offline;
@@ -15,6 +16,7 @@ pub use data::{
     MinecraftAccount,
 };
 pub use diagnostics::{AuthErrorGuidance, AuthErrorSample, diagnose_auth_error, preview_samples};
+pub use elyby::AUTHLIB_INJECTOR_TARGET as ELYBY_AUTHLIB_INJECTOR_TARGET;
 pub use error::{AuthError, AuthResult, MinecraftAuthError, MinecraftAuthStep};
 pub use msa::PendingBrowserLogin;
 pub use offline::{offline_account, offline_uuid, validate_offline_username};

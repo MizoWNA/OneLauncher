@@ -9,6 +9,7 @@ use uuid::Uuid;
 
 use crate::data::{LoginPageCopy, MicrosoftLoginSession, MinecraftAccount};
 use crate::error::{AuthError, AuthResult, MinecraftAuthError};
+use crate::elyby;
 use crate::msa::{self, PendingBrowserLogin};
 use crate::store::{self, CredentialsStore};
 
@@ -202,6 +203,23 @@ impl AuthService {
             .await
     }
 
+    /// Logs in to Ely.by with a nickname or email and password. Fails with
+    /// [`AuthError::ElyByTwoFactorRequired`] when the account needs a code, then
+    /// call again with `two_factor` filled in. Logging in to an account that is
+    /// already listed signs it back in
+    #[tracing::instrument(skip_all)]
+    pub async fn add_elyby_account(
+        &self,
+        login: String,
+        password: String,
+        two_factor: Option<String>,
+    ) -> AuthResult<MinecraftAccount> {
+        let account =
+            elyby::authenticate(self.net.http(), &login, &password, two_factor.as_deref()).await?;
+        tracing::info!(username = %account.username, "Ely.by login succeeded");
+        self.store().await.commit_account(account).await
+    }
+
     pub async fn list_accounts(&self) -> Vec<MinecraftAccount> {
         self.store().await.list_accounts()
     }
@@ -270,6 +288,9 @@ impl AuthService {
     #[tracing::instrument(level = "debug", skip(self), fields(%id))]
     async fn renew_token(&self, id: Uuid, force: bool) -> AuthResult<MinecraftAccount> {
         let existing = self.account_snapshot(id).await?;
+        if existing.is_elyby() {
+            return self.renew_elyby_token(id, force).await;
+        }
         if existing.needs_sign_in() && existing.refresh_token.is_empty() {
             return Err(AuthError::SessionExpired {
                 username: existing.username,
@@ -335,6 +356,68 @@ impl AuthService {
         }
     }
 
+    /// Ely.by tokens don't say when they expire, so `expires` only marks when the
+    /// token was last checked; past it a launch asks the authserver first
+    async fn renew_elyby_token(&self, id: Uuid, force: bool) -> AuthResult<MinecraftAccount> {
+        let guard = self.refresh_guard(id);
+        let _serialised = guard.lock().await;
+
+        let existing = self.account_snapshot(id).await?;
+        // The access token was dropped when it was rejected, only the password brings it back
+        if existing.needs_sign_in() || existing.access_token.is_empty() {
+            return Err(AuthError::SessionExpired {
+                username: existing.username,
+            });
+        }
+        if !force && elyby::recently_checked(&existing) {
+            return Ok(existing);
+        }
+
+        let http = self.net.http();
+        let renewed = match elyby::validate(http, &existing.access_token).await {
+            Ok(true) => Ok(MinecraftAccount {
+                expires: chrono::Utc::now() + elyby::TRUST_FOR,
+                ..existing.clone()
+            }),
+            Ok(false) => {
+                tracing::info!(username = %existing.username, "renewing Ely.by access token");
+                elyby::refresh(http, &existing).await
+            }
+            Err(err) => Err(err),
+        };
+
+        match renewed {
+            Ok(account) => {
+                self.store()
+                    .await
+                    .commit_refreshed_account(account.clone())
+                    .await?;
+                Ok(account)
+            }
+            Err(AuthError::SessionExpired { username }) => {
+                let mut store = self.store().await;
+                // auth.json may have been rewritten with a fresh token while this ran
+                if let Some(current) = store
+                    .get_account(id)
+                    .filter(|current| {
+                        current.access_token != existing.access_token && !current.needs_sign_in()
+                    })
+                    .cloned()
+                {
+                    return Ok(current);
+                }
+                tracing::warn!(%username, "Ely.by rejected the saved session, marking account signed out");
+                store.mark_signed_out(id).await?;
+                Err(AuthError::SessionExpired { username })
+            }
+            Err(err) if store::is_transient_auth_error(&err) => {
+                tracing::warn!("keeping existing Ely.by token after transient renewal failure: {err}");
+                Ok(existing)
+            }
+            Err(err) => Err(err),
+        }
+    }
+
     #[tracing::instrument(level = "debug", skip(self), fields(%id))]
     pub async fn refresh_account(&self, id: Uuid) -> AuthResult<MinecraftAccount> {
         self.renew_token(id, true).await
@@ -369,7 +452,7 @@ impl AuthService {
             .await
             .users
             .values()
-            .filter(|a| a.is_microsoft() && !a.needs_sign_in() && a.is_expired())
+            .filter(|a| !a.is_offline() && !a.needs_sign_in() && a.is_expired())
             .map(|a| a.id)
             .collect();
 
@@ -589,5 +672,49 @@ mod tests {
                 .unwrap()
                 .needs_sign_in()
         );
+    }
+
+    fn elyby_service(signed_out: bool, checked_recently: bool) -> (AuthService, Uuid) {
+        let mut account = crate::offline::offline_account("ElyUser".to_string());
+        account.kind = crate::data::AccountKind::ElyBy;
+        account.signed_out = signed_out;
+        account.access_token = if signed_out { String::new() } else { "token".into() };
+        account.refresh_token = "client".into();
+        account.expires = if checked_recently {
+            chrono::Utc::now() + chrono::TimeDelta::minutes(30)
+        } else {
+            chrono::Utc::now() - chrono::TimeDelta::minutes(1)
+        };
+        let id = account.id;
+
+        let mut store = CredentialsStore::default();
+        store.users.insert(id, account);
+        store.default_user = Some(id);
+
+        let (events, _rx) = EventBus::channel();
+        let net = RequestClient::new(NetConfig::default()).expect("net client");
+        (AuthService::with_store(store, net, events), id)
+    }
+
+    #[tokio::test]
+    async fn a_recently_checked_elyby_account_launches_without_touching_the_network() {
+        let (service, id) = elyby_service(false, true);
+
+        let account = service.account_for_launch(id).await.unwrap();
+        assert_eq!(account.access_token, "token");
+        assert!(!account.needs_sign_in());
+    }
+
+    #[tokio::test]
+    async fn a_signed_out_elyby_account_launches_without_a_token_and_asks_for_a_sign_in() {
+        let (service, id) = elyby_service(true, false);
+
+        let account = service.account_for_launch(id).await.unwrap();
+        assert!(account.access_token.is_empty());
+        assert!(account.needs_sign_in());
+        assert!(matches!(
+            service.refresh_account(id).await,
+            Err(AuthError::SessionExpired { .. })
+        ));
     }
 }

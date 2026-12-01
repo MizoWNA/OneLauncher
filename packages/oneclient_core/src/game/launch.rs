@@ -523,6 +523,16 @@ async fn start(
 
     jvm_args.push("-Doneclient.discordDetect=net.minecraft.client.main.Main".to_owned());
 
+    if account.is_elyby() {
+        let agent = crate::game::authlib_injector::java_agent_argument(
+            state.services.requester.http(),
+            oneclient_auth::ELYBY_AUTHLIB_INJECTOR_TARGET,
+        )
+        .await?;
+        tracing::debug!(cluster_id, "routing the session through Ely.by");
+        jvm_args.push(agent);
+    }
+
     let crash_dir = cluster.dir()?.join("crash-reports");
     polyio::create_dir_all(&crash_dir).await.ok();
     let error_file = crash_dir.join("hs_err_pid").display().to_string();

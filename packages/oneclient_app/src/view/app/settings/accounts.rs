@@ -8,8 +8,8 @@ use uuid::Uuid;
 use super::{section_header, settings_page};
 use crate::Route;
 use crate::components::{
-    Avatar, Button, Icon, IconType, MicrosoftLogin, OverlayPopup, PlayerModel, TextInput,
-    use_microsoft_login,
+    Avatar, Button, ElyByLoginDialog, Icon, IconType, MicrosoftLogin, OverlayPopup, PlayerModel,
+    TextInput, use_microsoft_login,
 };
 use crate::hooks::{
     AddOfflineAccountKeys, RefreshAccountKeys, RemoveAccountKeys, SetDefaultAccountKeys,
@@ -44,6 +44,8 @@ impl Component for SettingsAccounts {
 
         let mut username = use_state(String::new);
         let mut show_offline = use_state(|| false);
+        // `Some` while the Ely.by dialog is open, holding the login to prefill
+        let mut elyby_login = use_state(|| None::<String>);
         let mut closing_offline = use_state(|| false);
 
         use_side_effect(move || {
@@ -96,6 +98,9 @@ impl Component for SettingsAccounts {
                     remove,
                     refresh,
                     sign_in: msa.clone(),
+                    on_elyby_sign_in: EventHandler::new(move |name: String| {
+                        elyby_login.set(Some(name));
+                    }),
                 }
                 .into_element()
             })
@@ -110,6 +115,7 @@ impl Component for SettingsAccounts {
                 msa.pending,
                 msa.error.clone(),
                 move |_| show_offline.set(true),
+                move |_| elyby_login.set(Some(String::new())),
                 {
                     let msa = msa.clone();
                     move |_| msa.start()
@@ -128,6 +134,14 @@ impl Component for SettingsAccounts {
                     show_offline,
                 )
             }))
+            .maybe_child(elyby_login.read().clone().map(|login| {
+                ElyByLoginDialog {
+                    login,
+                    on_close: EventHandler::new(move |()| elyby_login.set(None)),
+                    on_added: None,
+                }
+                .into_element()
+            }))
             .maybe_child(msa.popup())
             .into_element()
     }
@@ -138,6 +152,7 @@ fn hero(
     microsoft_pending: bool,
     error: Option<String>,
     on_open_offline: impl FnMut(Event<PressEventData>) + 'static,
+    on_open_elyby: impl FnMut(Event<PressEventData>) + 'static,
     on_add_microsoft: impl FnMut(Event<PressEventData>) + 'static,
 ) -> impl IntoElement {
     let (name, subtitle) = match &account {
@@ -217,6 +232,13 @@ fn hero(
                                         } else {
                                             t("oneclient.settings.accounts.add_microsoft")
                                         }),
+                                )
+                                .child(
+                                    Button::new()
+                                        .secondary()
+                                        .on_press(on_open_elyby)
+                                        .child(Icon::new(IconType::Key01).size(16.))
+                                        .text(t("oneclient.settings.accounts.add_elyby")),
                                 )
                                 .child(
                                     Button::new()
@@ -414,6 +436,7 @@ struct AccountRow {
     remove: crate::hooks::UseRemoveAccount,
     refresh: crate::hooks::UseRefreshAccount,
     sign_in: MicrosoftLogin,
+    on_elyby_sign_in: EventHandler<String>,
 }
 
 impl PartialEq for AccountRow {
@@ -441,9 +464,13 @@ impl Component for AccountRow {
         let refresh = self.refresh;
 
         let is_microsoft = self.kind == AccountKind::Microsoft;
-        let signed_out = is_microsoft && self.signed_out;
-        // A signed-out entry has no token left to call expired
+        let is_elyby = self.kind == AccountKind::ElyBy;
+        let signed_out = (is_microsoft || is_elyby) && self.signed_out;
+        // A signed-out entry has no token left to call expired. Ely.by's
+        // `expires` is only when the token was last checked, so it never shows
         let expired = is_microsoft && !signed_out && self.expires <= Utc::now();
+        let on_elyby_sign_in = self.on_elyby_sign_in.clone();
+        let username = self.username.clone();
         let identity_opacity = if signed_out { SIGNED_OUT_OPACITY } else { 1. };
         let sign_in = self.sign_in.clone();
 
@@ -549,21 +576,29 @@ impl Component for AccountRow {
                 let pending = sign_in.pending;
                 Button::new()
                     .secondary()
-                    .enabled(!pending)
-                    .tooltip(t("oneclient.settings.accounts.sign_in_again"))
+                    .enabled(is_elyby || !pending)
+                    .tooltip(if is_elyby {
+                        t("oneclient.settings.accounts.sign_in_again_elyby")
+                    } else {
+                        t("oneclient.settings.accounts.sign_in_again")
+                    })
                     .on_press(move |e: Event<PressEventData>| {
                         e.stop_propagation();
-                        sign_in.start();
+                        if is_elyby {
+                            on_elyby_sign_in.call(username.clone());
+                        } else {
+                            sign_in.start();
+                        }
                     })
                     .child(Icon::new(IconType::Globe01).size(16.))
-                    .text(if pending {
+                    .text(if pending && !is_elyby {
                         t("oneclient.settings.accounts.signing_in")
                     } else {
                         t("oneclient.settings.accounts.sign_in")
                     })
                     .into_element()
             }))
-            .maybe_child((is_microsoft && !signed_out).then(|| {
+            .maybe_child(((is_microsoft || is_elyby) && !signed_out).then(|| {
                 Button::new()
                     .ghost()
                     .icon()
@@ -627,6 +662,7 @@ fn kind_label(kind: AccountKind) -> &'static str {
     match kind {
         AccountKind::Microsoft => "Microsoft",
         AccountKind::Offline => t("oneclient.settings.accounts.kind.offline"),
+        AccountKind::ElyBy => "Ely.by",
     }
 }
 
@@ -715,7 +751,7 @@ inventory::submit! {
         icon: IconType::Users01,
         title: "oneclient.layout.settings.tab.accounts",
         description: "oneclient.layout.search.nav.accounts.description",
-        keywords: &["account", "login", "microsoft", "msa"],
+        keywords: &["account", "login", "microsoft", "msa", "ely.by", "elyby", "offline"],
         route: Route::SettingsAccounts {},
     }
 }

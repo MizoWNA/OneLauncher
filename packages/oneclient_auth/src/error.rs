@@ -135,9 +135,21 @@ pub enum AuthError {
     InvalidOfflineUsername { reason: String },
 
     #[error(
-        "Your Microsoft sign-in for {username} has expired. Sign in to it again in Settings > Accounts."
+        "Your sign-in for {username} has expired. Sign in to it again in Settings > Accounts."
     )]
     SessionExpired { username: String },
+
+    #[error("This Ely.by account has two-factor authentication on. Enter the code from your authenticator app.")]
+    ElyByTwoFactorRequired,
+
+    #[error("Ely.by didn't accept that login, password or code.")]
+    ElyByInvalidCredentials,
+
+    #[error("{0}")]
+    ElyByUnreachable(String),
+
+    #[error("{0}")]
+    ElyBy(String),
 
     #[error("account {0} is not registered")]
     AccountNotFound(uuid::Uuid),

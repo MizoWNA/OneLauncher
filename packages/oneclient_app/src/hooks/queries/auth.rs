@@ -272,6 +272,56 @@ impl MutationCapability for AddOfflineAccountMutation {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct AddElyByAccountMutation;
+
+/// Holds the password only until the login settles, `Debug` leaves it out
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct AddElyByAccountKeys {
+    pub login: String,
+    pub password: String,
+    pub two_factor: Option<String>,
+}
+
+impl std::fmt::Debug for AddElyByAccountKeys {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AddElyByAccountKeys")
+            .field("login", &self.login)
+            .finish_non_exhaustive()
+    }
+}
+
+impl MutationCapability for AddElyByAccountMutation {
+    type Ok = MinecraftAccount;
+    type Err = LauncherError;
+    type Keys = AddElyByAccountKeys;
+
+    async fn run(&self, keys: &Self::Keys) -> Result<Self::Ok, Self::Err> {
+        let auth = crate::launcher::state()?.auth.clone();
+        let keys = keys.clone();
+        Ok(crate::launcher::off_ui(async move {
+            auth.add_elyby_account(keys.login, keys.password, keys.two_factor)
+                .await
+        })
+        .await?)
+    }
+
+    async fn on_settled(&self, _keys: &Self::Keys, result: &Result<Self::Ok, Self::Err>) {
+        if let Ok(account) = result {
+            invalidate_auth_queries(Some(account.id)).await;
+            notify_account_added(account).await;
+        }
+    }
+}
+
+/// Ely.by answered that the account needs its authenticator code
+pub fn elyby_needs_two_factor(err: &LauncherError) -> bool {
+    matches!(
+        err,
+        LauncherError::AuthError(oneclient_auth::AuthError::ElyByTwoFactorRequired)
+    )
+}
+
 async fn leave_party_before_sign_out(auth: std::sync::Arc<oneclient_auth::AuthService>, id: Uuid) {
     let left = crate::launcher::off_ui(async move {
         tokio::time::timeout(SIGN_OUT_LEAVE_LIMIT, async {
@@ -416,6 +466,10 @@ pub fn use_add_microsoft_account() -> UseMutation<AddMicrosoftAccountMutation> {
 
 pub fn use_add_offline_account() -> UseMutation<AddOfflineAccountMutation> {
     use_mutation(Mutation::new(AddOfflineAccountMutation))
+}
+
+pub fn use_add_elyby_account() -> UseMutation<AddElyByAccountMutation> {
+    use_mutation(Mutation::new(AddElyByAccountMutation))
 }
 
 pub fn use_remove_account() -> UseMutation<RemoveAccountMutation> {
